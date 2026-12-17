@@ -1,0 +1,51 @@
+# Flipper One: keep the Apple keyboard working behind the CalDigit
+# Thunderbolt 4 Pro Dock.
+#
+# The USB 2.0 controller (RK3576 DWC3, 23400000.usb) has very little room for
+# periodic endpoints, especially full-speed devices behind a hub's transaction
+# translator. With everything in the dock attached it runs out and refuses new
+# devices ("Not enough host controller resources for new device state",
+# error -12). These rules keep the devices we don't need through the dock from
+# ever being configured, so the rest fit.
+#
+# How it works:
+#   1. Every USB root hub gets authorized_default=0, so a newly attached device
+#      is enumerated but not configured until it is authorized.
+#   2. udev authorizes every device except the blocked ones below. Blocking only
+#      at configuration time is too late: the devices behind the dock come up
+#      within about a second, and the blocked ones take the space first.
+#   3. If a blocked device is already configured (the dock was attached before
+#      udev started, e.g. at boot), it is de-authorized, and caldigit-dock-reset
+#      re-enumerates the dock once so the remaining devices configure cleanly.
+#
+# Install: ../provision.sh runs 20-caldigit-dock.sh; then replug the dock.
+#
+# Re-enable a blocked device until the next replug:
+#   echo 1 | sudo tee /sys/bus/usb/devices/<port>/authorized
+
+ACTION!="add", GOTO="caldigit_dock_end"
+SUBSYSTEM!="usb", GOTO="caldigit_dock_end"
+ENV{DEVTYPE}!="usb_device", GOTO="caldigit_dock_end"
+
+# 1. Root hubs: new devices start de-authorized.
+KERNEL=="usb[0-9]*", ATTR{authorized_default}="0", GOTO="caldigit_dock_end"
+
+# 2. Blocked devices. All but the dock's own HID are blocked only when they
+#    sit behind the dock (an upstream hub with CalDigit vendor ID 2188).
+#    Plugged into the Flipper's other USB-C port, they still work.
+
+# CalDigit dock's own HID (firmware/control interface)
+ATTR{idVendor}=="2188", ATTR{idProduct}=="7112", GOTO="caldigit_dock_blocked"
+# Corsair HS80 RGB Wireless Gaming Receiver
+ATTR{idVendor}=="1b1c", ATTR{idProduct}=="0a6b", ATTRS{idVendor}=="2188", GOTO="caldigit_dock_blocked"
+# Elgato Stream Deck Mini
+ATTR{idVendor}=="0fd9", ATTR{idProduct}=="0063", ATTRS{idVendor}=="2188", GOTO="caldigit_dock_blocked"
+
+# 3. Everything else: authorize.
+ATTR{authorized}=="0", ATTR{authorized}="1"
+GOTO="caldigit_dock_end"
+
+LABEL="caldigit_dock_blocked"
+ATTR{authorized}=="1", ATTR{authorized}="0", RUN+="/usr/bin/systemd-run --no-block --quiet --unit=caldigit-dock-reset --on-active=1 --timer-property=AccuracySec=100ms /usr/local/sbin/caldigit-dock-reset"
+
+LABEL="caldigit_dock_end"

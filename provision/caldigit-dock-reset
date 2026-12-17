@@ -1,0 +1,27 @@
+#!/bin/sh
+# Re-enumerate the CalDigit dock so its devices go through the udev rules again.
+#
+# Run by 90-caldigit-dock-usb.rules (via systemd-run) when a blocked device
+# behind the dock was already configured: the dock was attached before udev
+# started, e.g. at boot. In that case the blocked devices have already taken the
+# controller's resources and other devices (like the Apple keyboard) may have
+# failed. This makes sure new devices start de-authorized, then disables and
+# re-enables each topmost CalDigit hub, so the devices behind it re-enumerate
+# and udev authorizes all but the blocked ones.
+
+for r in /sys/bus/usb/devices/usb*; do
+	echo 0 > "$r/authorized_default"
+done
+
+for d in /sys/bus/usb/devices/*; do
+	[ -f "$d/idVendor" ] || continue
+	[ "$(cat "$d/idVendor")" = 2188 ] || continue
+	[ "$(cat "$d/bDeviceClass")" = 09 ] || continue
+	p=$(dirname "$(readlink -f "$d")")
+	[ "$(cat "$p/idVendor" 2>/dev/null)" = 2188 ] && continue
+
+	logger -t caldigit-dock "re-enumerating dock hub $(basename "$d")"
+	echo 0 > "$d/authorized"
+	sleep 1
+	echo 1 > "$d/authorized"
+done
