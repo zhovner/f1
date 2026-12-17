@@ -1,26 +1,33 @@
 #!/bin/bash
+# Prepare a Flipper One device for development.
+#
+#   ./provision.sh            # discover devices via mDNS and pick one
+#   ./provision.sh 10.0.0.1   # use a known IP/hostname
+#
+# Steps:
+#   1. Discover devices via mDNS (or take the host from the argument).
+#   2. Point the "Host f1" entry in ~/.ssh/config at the selected device.
+#   3. Install your SSH public key on the device.
+#   4. Copy ./provision/ to the device and run its NN-*.sh scripts as root,
+#      in name order. Scripts get PROVISION_DIR (their folder on the device)
+#      and PROVISION_USER (the SSH user) in the environment, and must be
+#      safe to run again.
+#
+# Afterwards the device is reachable as `ssh f1`. Nothing is synced: source
+# stays on the Mac, the device is only a target.
 set -euo pipefail
 trap 'exit 0' INT
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SERVICE_TYPE="_flipper._tcp"
 SSH_KEY="$HOME/.ssh/id_ed25519.pub"
+SSH_CONFIG="$HOME/.ssh/config"
+SSH_ALIAS="f1"
 SSH_USER="user"
-REMOTE_DIR="/home/$SSH_USER/f1"
+PROVISION_DIR="$SCRIPT_DIR/provision"
+REMOTE_PROVISION_DIR="/tmp/f1-provision"
 BROWSE_TIMEOUT=2      # seconds to collect mDNS responses
 RESOLVE_TIMEOUT=2     # seconds to resolve hostname
-
-SSH_OPTS=(-o LogLevel=error -o StrictHostKeyChecking=accept-new)
-
-RSYNC_EXCLUDES=(
-    --exclude '/.git/'
-    --exclude '/.gitignore'
-    --exclude '.DS_Store'
-    --exclude '.claude/'
-    --exclude 'logs/'
-    --exclude 'provision.sh'
-    --exclude 'blog'
-)
 
 if [ -n "${1:-}" ]; then
     # ── Manual mode: IP or hostname provided as argument ────────────────────
@@ -103,13 +110,57 @@ else
     echo ""
 fi
 
-# ── Remove old SSH host key ──────────────────────────────────────────────────
+# ── Point "Host f1" in ~/.ssh/config at the device ──────────────────────────
+# The block is replaced in place if it exists, appended otherwise. Host keys
+# are not remembered: they are regenerated on every flash.
 
-echo "Removing old SSH host key for $HOST..."
-ssh-keygen -R "$HOST" 2>&1 | grep -v '^#' || true
+update_ssh_config() {
+    local host="$1" tmp
+    F1_BLOCK="Host $SSH_ALIAS
+    HostName $host
+    User $SSH_USER
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+    LogLevel error
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%C
+    ControlPersist 10m"
+    export F1_BLOCK SSH_ALIAS
+
+    mkdir -p "$HOME/.ssh"
+    chmod 700 "$HOME/.ssh"
+    if [ -f "$SSH_CONFIG" ]; then
+        cp "$SSH_CONFIG" "$SSH_CONFIG.bak"
+    else
+        touch "$SSH_CONFIG"
+        chmod 600 "$SSH_CONFIG"
+    fi
+
+    tmp=$(mktemp)
+    awk '
+        BEGIN { re = "^[ \t]*[Hh][Oo][Ss][Tt][ \t]+" ENVIRON["SSH_ALIAS"] "[ \t]*$" }
+        $0 ~ re { print ENVIRON["F1_BLOCK"]; print ""; skip = 1; done = 1; next }
+        skip && /^[ \t]*([Hh][Oo][Ss][Tt]|[Mm][Aa][Tt][Cc][Hh])[ \t]/ { skip = 0 }
+        !skip { print }
+        END {
+            if (!done) {
+                if (NR > 0) print ""
+                print ENVIRON["F1_BLOCK"]
+            }
+        }
+    ' "$SSH_CONFIG" >"$tmp"
+    # Write through the existing file to keep its permissions
+    cat "$tmp" >"$SSH_CONFIG"
+    rm -f "$tmp"
+}
+
+echo "Setting Host $SSH_ALIAS → $HOST in $SSH_CONFIG (backup: $SSH_CONFIG.bak)"
+update_ssh_config "$HOST"
+# Drop a connection kept open to a previous device or flash
+ssh -O exit "$SSH_ALIAS" >/dev/null 2>&1 || true
 echo ""
 
-# ── Upload SSH key ───────────────────────────────────────────────────────────
+# ── Install SSH key ──────────────────────────────────────────────────────────
 
 if [ ! -f "$SSH_KEY" ]; then
     echo "SSH key not found at $SSH_KEY"
@@ -118,54 +169,42 @@ if [ ! -f "$SSH_KEY" ]; then
 fi
 
 echo "Installing SSH key to $SSH_USER@$HOST..."
-ssh-copy-id -o StrictHostKeyChecking=accept-new -i "$SSH_KEY" "$SSH_USER@$HOST"
+ssh-copy-id -i "$SSH_KEY" "$SSH_ALIAS"
 echo ""
 
-# ── Sync files to remote host ───────────────────────────────────────────────
+# ── Run ./provision/ on the device ───────────────────────────────────────────
 
-do_sync() {
-    # Pull remote changes first (newer files win)
-    rsync -rltz --update --force --itemize-changes \
-        --no-perms --no-owner --no-group --omit-dir-times \
-        -e "ssh ${SSH_OPTS[*]}" \
-        "${RSYNC_EXCLUDES[@]}" \
-        "$SSH_USER@$HOST:$REMOTE_DIR/" "$SCRIPT_DIR/" </dev/null
-    # Push local changes to remote (newer files win, delete remote-only files)
-    rsync -rltz --update --delete --force --itemize-changes \
-        --no-perms --no-owner --no-group --omit-dir-times \
-        -e "ssh ${SSH_OPTS[*]}" \
-        "${RSYNC_EXCLUDES[@]}" \
-        "$SCRIPT_DIR/" "$SSH_USER@$HOST:$REMOTE_DIR/" </dev/null
-}
+SCRIPTS=()
+for s in "$PROVISION_DIR"/[0-9][0-9]-*.sh; do
+    [ -f "$s" ] && SCRIPTS+=("$(basename "$s")")
+done
 
-read -rp "Sync current folder to $SSH_USER@$HOST:$REMOTE_DIR? [Y/n] " SYNC_ANSWER
-SYNC_ANSWER="${SYNC_ANSWER:-Y}"
-
-if [[ "$SYNC_ANSWER" =~ ^[Yy]$ ]]; then
-    echo ""
-    ssh "${SSH_OPTS[@]}" "$SSH_USER@$HOST" "mkdir -p '$REMOTE_DIR'"
-    echo "Syncing files..."
-    do_sync
-    echo "Done."
-    echo ""
-
-    echo "Press Enter to sync again, Ctrl+C to quit."
-    set +e
-    while true; do
-        if ! read -r </dev/tty; then
-            echo "(stdin closed, exiting)"
-            break
-        fi
-        echo -n "[$(date '+%H:%M:%S')] Syncing... "
-        OUT=$(do_sync 2>&1)
-        if [ -n "$OUT" ]; then
-            echo ""
-            echo "$OUT" | sed 's/^/  /'
-        else
-            echo "no changes."
-        fi
-    done
+if [ ${#SCRIPTS[@]} -eq 0 ]; then
+    echo "No provisioning scripts in $PROVISION_DIR, skipping."
 else
+    echo "Provisioning scripts:"
+    printf '  %s\n' "${SCRIPTS[@]}"
     echo ""
-    echo "Done. Connect with: ssh $SSH_USER@$HOST"
+
+    echo "Copying $PROVISION_DIR to $SSH_ALIAS:$REMOTE_PROVISION_DIR..."
+    COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$PROVISION_DIR" -czf - . |
+        ssh "$SSH_ALIAS" "rm -rf '$REMOTE_PROVISION_DIR' && mkdir -p '$REMOTE_PROVISION_DIR' && tar -xzf - -C '$REMOTE_PROVISION_DIR'"
+
+    # Runs as root on the device; sudo asks for the password if it needs one
+    RUNNER='set -e
+trap "rm -rf \"$PROVISION_DIR\"" EXIT
+cd "$PROVISION_DIR"
+for s in [0-9][0-9]-*.sh; do
+    echo "==> $s"
+    bash "$s"
+done'
+    # shellcheck disable=SC2029  # \$(id -un) is meant to expand on the device
+    if ! ssh -t "$SSH_ALIAS" "sudo env PROVISION_USER=\"\$(id -un)\" PROVISION_DIR='$REMOTE_PROVISION_DIR' bash -c '$RUNNER'"; then
+        echo ""
+        echo "Provisioning failed."
+        exit 1
+    fi
+    echo ""
 fi
+
+echo "Done. Connect with: ssh $SSH_ALIAS"

@@ -1,8 +1,11 @@
 # Ignore everything
 *
+
 # Track only these files
 !.gitignore
 !provision.sh
+!provision/
+!provision/**
 !CLAUDE.md
 !logs/
 !logs/**
