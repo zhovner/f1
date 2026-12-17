@@ -50,6 +50,9 @@ ATTR{idVendor}=="2188", ATTR{idProduct}=="7112", GOTO="caldigit_dock_blocked"
 ATTR{idVendor}=="1b1c", ATTR{idProduct}=="0a6b", ATTRS{idVendor}=="2188", GOTO="caldigit_dock_blocked"
 # Elgato Stream Deck Mini
 ATTR{idVendor}=="0fd9", ATTR{idProduct}=="0063", ATTRS{idVendor}=="2188", GOTO="caldigit_dock_blocked"
+# Razer Kiyo Pro Ultra webcam (USB 3 side; it failed to stream there anyway:
+# "Not enough bandwidth for altsetting")
+ATTR{idVendor}=="1532", ATTR{idProduct}=="0e08", ATTRS{idVendor}=="2188", GOTO="caldigit_dock_blocked"
 
 # 4. Everything else: authorize.
 ATTR{authorized}=="0", ATTR{authorized}="1"
