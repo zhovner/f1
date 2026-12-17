@@ -17,6 +17,12 @@
 #   3. If a blocked device is already configured (the dock was attached before
 #      udev started, e.g. at boot), it is de-authorized, and caldigit-dock-reset
 #      re-enumerates the dock once so the remaining devices configure cleanly.
+#   4. On every dock hotplug caldigit-dock-reset also runs once, 5 s after the
+#      dock's top USB 2.0 hub appears. Even with the blocked devices kept out,
+#      the Apple keyboard often comes up in a reset loop on a fresh plug-in
+#      (usbhid resetting it every ~1.3 s); re-enumerating the dock clears it.
+#      The reset only re-authorizes the hub, which raises no new "add" event
+#      for it, so it can't retrigger itself.
 #
 # Install: ../provision.sh runs 20-caldigit-dock.sh; then replug the dock.
 #
@@ -30,7 +36,11 @@ ENV{DEVTYPE}!="usb_device", GOTO="caldigit_dock_end"
 # 1. Root hubs: new devices start de-authorized.
 KERNEL=="usb[0-9]*", ATTR{authorized_default}="0", GOTO="caldigit_dock_end"
 
-# 2. Blocked devices. All but the dock's own HID are blocked only when they
+# 2. The dock's top USB 2.0 hub was attached: re-enumerate the dock once it
+#    has settled ("How it works", 4). No GOTO: the hub itself is authorized below.
+ATTR{idVendor}=="2188", ATTR{idProduct}=="5803", RUN+="/usr/bin/systemd-run --no-block --quiet --unit=caldigit-dock-reset --on-active=5 --timer-property=AccuracySec=100ms /usr/local/sbin/caldigit-dock-reset"
+
+# 3. Blocked devices. All but the dock's own HID are blocked only when they
 #    sit behind the dock (an upstream hub with CalDigit vendor ID 2188).
 #    Plugged into the Flipper's other USB-C port, they still work.
 
@@ -41,7 +51,7 @@ ATTR{idVendor}=="1b1c", ATTR{idProduct}=="0a6b", ATTRS{idVendor}=="2188", GOTO="
 # Elgato Stream Deck Mini
 ATTR{idVendor}=="0fd9", ATTR{idProduct}=="0063", ATTRS{idVendor}=="2188", GOTO="caldigit_dock_blocked"
 
-# 3. Everything else: authorize.
+# 4. Everything else: authorize.
 ATTR{authorized}=="0", ATTR{authorized}="1"
 GOTO="caldigit_dock_end"
 

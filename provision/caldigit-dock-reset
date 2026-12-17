@@ -1,11 +1,12 @@
 #!/bin/sh
 # Re-enumerate the CalDigit dock so its devices go through the udev rules again.
 #
-# Run by 90-caldigit-dock-usb.rules (via systemd-run) when a blocked device
-# behind the dock was already configured: the dock was attached before udev
-# started, e.g. at boot. In that case the blocked devices have already taken the
-# controller's resources and other devices (like the Apple keyboard) may have
-# failed. This makes sure new devices start de-authorized, then disables and
+# Run by 90-caldigit-dock-usb.rules (via systemd-run) 5 s after the dock is
+# attached, because the Apple keyboard often comes up in a reset loop on a fresh
+# plug-in. Also run when a blocked device behind the dock was already
+# configured: the dock was attached before udev started, e.g. at boot. In that
+# case the blocked devices have already taken the controller's resources and
+# other devices (like the Apple keyboard) may have failed. This makes sure new devices start de-authorized, then disables and
 # re-enables each topmost CalDigit hub, so the devices behind it re-enumerate
 # and udev authorizes all but the blocked ones.
 
