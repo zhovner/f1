@@ -112,7 +112,9 @@ fi
 
 # ── Point "Host f1" in ~/.ssh/config at the device ──────────────────────────
 # The block is replaced in place if it exists, appended otherwise. Host keys
-# are not remembered: they are regenerated on every flash.
+# are not remembered: they are regenerated on every flash. ServerAlive* makes a
+# shared connection to a rebooted device give up within ~10 s instead of
+# breaking the next `ssh f1`.
 
 update_ssh_config() {
     local host="$1" tmp
@@ -124,7 +126,9 @@ update_ssh_config() {
     LogLevel error
     ControlMaster auto
     ControlPath ~/.ssh/cm-%C
-    ControlPersist 10m"
+    ControlPersist 10m
+    ServerAliveInterval 5
+    ServerAliveCountMax 2"
     export F1_BLOCK SSH_ALIAS
 
     mkdir -p "$HOME/.ssh"
